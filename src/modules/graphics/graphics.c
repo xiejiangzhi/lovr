@@ -230,6 +230,7 @@ typedef struct {
   uint16_t x, y;
   uint16_t uv[4];
   float box[4];
+  bool isFallback;
 } Glyph;
 
 struct Font {
@@ -248,6 +249,7 @@ struct Font {
   uint32_t rowHeight;
   uint32_t atlasX;
   uint32_t atlasY;
+  Font *fallbackFont;
 };
 
 struct Mesh {
@@ -4632,6 +4634,9 @@ void lovrFontDestroy(void* ref) {
   lovrRelease(font->info.rasterizer, lovrRasterizerDestroy);
   lovrRelease(font->material, lovrMaterialDestroy);
   lovrRelease(font->atlas, lovrTextureDestroy);
+  if (font->fallbackFont) {
+    lovrRelease(font->fallbackFont, lovrFontDestroy);
+  }
   arr_free(&font->glyphs);
   map_free(&font->glyphLookup);
   mtx_destroy(&font->lock);
@@ -4658,8 +4663,16 @@ void lovrFontSetLineSpacing(Font* font, float spacing) {
   font->lineSpacing = spacing;
 }
 
+void lovrFontSetFallbackFont(Font* font, Font* fallbackFont) {
+  if (font->fallbackFont) {
+    lovrRelease(font->fallbackFont, lovrFontDestroy);
+  }
+  font->fallbackFont = fallbackFont;
+  lovrRetain(fallbackFont);
+}
+
 typedef struct {
-  Font* font;
+  FontInfo fontinfo;
   uint32_t codepoint;
   uint32_t width;
   uint32_t height;
@@ -4671,7 +4684,7 @@ typedef struct {
 static void rasterizeGlyph(void* arg) {
   GlyphContext* ctx = arg;
 
-  lovrRasterizerGetPixels(ctx->font->info.rasterizer, ctx->codepoint, ctx->src, ctx->width, ctx->height, ctx->font->info.spread);
+  lovrRasterizerGetPixels(ctx->fontinfo.rasterizer, ctx->codepoint, ctx->src, ctx->width, ctx->height, ctx->fontinfo.spread);
 
   float* src = ctx->src;
   uint8_t* dst = ctx->dst;
@@ -4705,16 +4718,24 @@ static Glyph* lovrFontGetGlyph(Font* font, uint32_t codepoint, bool* resized) {
   arr_expand(&font->glyphs, 1);
   Glyph* glyph = &font->glyphs.data[font->glyphs.length];
   glyph->advance = lovrRasterizerGetAdvance(font->info.rasterizer, codepoint);
+  glyph->isFallback = false;
 
-  if (lovrRasterizerIsGlyphEmpty(font->info.rasterizer, codepoint)) {
-    memset(glyph->box, 0, sizeof(glyph->box));
-    if (resized) *resized = false;
-    map_set(&font->glyphLookup, hash, font->glyphs.length++);
-    mtx_unlock(&font->lock);
-    return glyph;
+  FontInfo finfo = font->info;
+  if (lovrRasterizerIsGlyphEmpty(finfo.rasterizer, codepoint)) {
+    if (lovrRasterizerIsGlyphEmpty(font->fallbackFont->info.rasterizer, codepoint)) {
+      memset(glyph->box, 0, sizeof(glyph->box));
+      if (resized) *resized = false;
+      map_set(&font->glyphLookup, hash, font->glyphs.length++);
+      glyph->isFallback = true;
+      mtx_unlock(&font->lock);
+      return glyph;
+    } else {
+      finfo = font->fallbackFont->info;
+      glyph->isFallback = true;
+    }
   }
 
-  lovrRasterizerGetGlyphBoundingBox(font->info.rasterizer, codepoint, glyph->box);
+  lovrRasterizerGetGlyphBoundingBox(finfo.rasterizer, codepoint, glyph->box);
 
   float width = glyph->box[2] - glyph->box[0];
   float height = glyph->box[3] - glyph->box[1];
@@ -4750,7 +4771,7 @@ static Glyph* lovrFontGetGlyph(Font* font, uint32_t codepoint, bool* resized) {
       return NULL;
     }
 
-    float range[2] = { font->info.spread / newWidth, font->info.spread / newHeight };
+    float range[2] = { finfo.spread / newWidth, finfo.spread / newHeight };
 
     Material* material = lovrMaterialCreate(atlas);
     if (!material || !lovrMaterialSetSdfRange(material, range[0], range[1])) {
@@ -4858,7 +4879,7 @@ static Glyph* lovrFontGetGlyph(Font* font, uint32_t codepoint, bool* resized) {
   mtx_unlock(&font->lock);
 
   GlyphContext* context = lovrMalloc(sizeof(GlyphContext));
-  context->font = font;
+  context->fontinfo = finfo;
   context->codepoint = codepoint;
   context->width = pixelWidth;
   context->height = pixelHeight;
@@ -5070,7 +5091,7 @@ bool lovrFontGetVertices(Font* font, ColoredString* strings, uint32_t count, flo
       }
 
       // Keming
-      if (previous) x += lovrRasterizerGetKerning(font->info.rasterizer, previous, codepoint);
+      if (previous) x += lovrRasterizerGetKerning((glyph->isFallback ? font->fallbackFont : font)->info.rasterizer, previous, codepoint);
       previous = codepoint;
 
       // Wrap

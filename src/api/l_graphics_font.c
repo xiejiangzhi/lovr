@@ -79,6 +79,13 @@ static int l_lovrFontSetLineSpacing(lua_State* L) {
   return 0;
 }
 
+static int l_lovrFontSetFallbackFont(lua_State* L) {
+  Font* font = luax_checktype(L, 1, Font);
+  Font* fallback_font = luax_totype(L, 2, Font);
+  lovrFontSetFallbackFont(font, fallback_font);
+  return 0;
+}
+
 static int l_lovrFontGetAscent(lua_State* L) {
   Font* font = luax_checktype(L, 1, Font);
   const FontInfo* info = lovrFontGetInfo(font);
@@ -196,6 +203,7 @@ const luaL_Reg lovrFont[] = {
   { "setPixelDensity", l_lovrFontSetPixelDensity },
   { "getLineSpacing", l_lovrFontGetLineSpacing },
   { "setLineSpacing", l_lovrFontSetLineSpacing },
+  { "setFallbackFont", l_lovrFontSetFallbackFont },
   { "getAscent", l_lovrFontGetAscent },
   { "getDescent", l_lovrFontGetDescent },
   { "getHeight", l_lovrFontGetHeight },
