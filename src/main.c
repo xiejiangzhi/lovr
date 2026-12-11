@@ -8,8 +8,67 @@
 #include <string.h>
 #include <stdlib.h>
 
+void safely_print_lua_stack(lua_State* L) {
+  printf("Lua Stack:\n");
+  lua_Debug ar;
+  int level = 0;
+  while (lua_getstack(L, level, &ar) && level <= 32) {
+    lua_getinfo(L, "nSl", &ar);
+    printf("  %s:%d in %s\n",
+      ar.short_src,
+      ar.currentline,
+      ar.name ? ar.name : "<anonymous>"
+    );
+    level++;
+  }
+}
+
+static lua_State* LastLuaCtx;
+#ifdef WIN32
+#include <windows.h>
+
+const char* get_exception_name(ULONG32 code) {
+  switch(code) {
+  case EXCEPTION_ACCESS_VIOLATION: return "EXCEPTION_ACCESS_VIOLATION";
+  case EXCEPTION_INT_DIVIDE_BY_ZERO: return "EXCEPTION_INT_DIVIDE_BY_ZERO";
+  case EXCEPTION_FLT_DIVIDE_BY_ZERO: return "EXCEPTION_FLT_DIVIDE_BY_ZERO";
+  case EXCEPTION_ILLEGAL_INSTRUCTION: return "EXCEPTION_ILLEGAL_INSTRUCTION";
+  case EXCEPTION_STACK_OVERFLOW: return "EXCEPTION_STACK_OVERFLOW";
+  default: return "UNKNOWN_EXCEPTION";
+  }
+}
+
+static int win_crash_handler(EXCEPTION_POINTERS* ep) {
+  if (!ep || !ep->ExceptionRecord) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  unsigned long code = ep->ExceptionRecord->ExceptionCode;
+  switch (code) {
+  case EXCEPTION_ACCESS_VIOLATION:
+  case EXCEPTION_INT_DIVIDE_BY_ZERO:
+  case EXCEPTION_FLT_DIVIDE_BY_ZERO:
+  case EXCEPTION_ILLEGAL_INSTRUCTION:
+  case EXCEPTION_STACK_OVERFLOW:
+    break;
+  default:
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  printf("\r\n========== LUA NATIVE CRASH ==========\n");
+  printf("Exception: 0X%08lX %s\n", code, get_exception_name(code));
+  printf("Exception Addr: %p\n", ep->ExceptionRecord->ExceptionAddress);
+  safely_print_lua_stack(LastLuaCtx);
+  fflush(stdout);
+
+  // let the system auto process expection(generate a dump file acording to system settings)
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 bool step(void* arg) {
   lua_State* T = arg;
+  LastLuaCtx = T;
 
   if (luax_resume(T, 0) == LUA_YIELD) {
     return true;
@@ -29,6 +88,8 @@ bool step(void* arg) {
 
 int main(int argc, char** argv) {
   os_init();
+
+  AddVectoredExceptionHandler(1, win_crash_handler);
 
   for (;;) {
     lua_State* L = luaL_newstate();
