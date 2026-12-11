@@ -8,12 +8,70 @@
 #include <string.h>
 #include <stdlib.h>
 
+void safely_print_lua_stack(lua_State* L) {
+  printf("Lua Stack:\n");
+  lua_Debug ar;
+  int level = 0;
+  while (lua_getstack(L, level, &ar) && level <= 32) {
+    lua_getinfo(L, "nSl", &ar);
+    printf("  #%d %s:%d in %s\n",
+      level,
+      ar.short_src,
+      ar.currentline,
+      ar.name ? ar.name : "<anonymous>"
+    );
+    level++;
+  }
+}
+
+static lua_State* LastLuaCtx;
+#ifdef WIN32
+#include <windows.h>
+
+const char* get_exception_name(ULONG32 code) {
+  switch(code) {
+  case EXCEPTION_ACCESS_VIOLATION: return "EXCEPTION_ACCESS_VIOLATION";
+  case EXCEPTION_INT_DIVIDE_BY_ZERO: return "EXCEPTION_INT_DIVIDE_BY_ZERO";
+  case EXCEPTION_FLT_DIVIDE_BY_ZERO: return "EXCEPTION_FLT_DIVIDE_BY_ZERO";
+  case EXCEPTION_STACK_OVERFLOW: return "EXCEPTION_STACK_OVERFLOW";
+  default: return "UNKNOWN_EXCEPTION";
+  }
+}
+
+static int win_crash_filter(EXCEPTION_POINTERS* ep) {
+  if (ep && ep->ExceptionRecord) {
+    printf("\r\n========== LUA NATIVE CRASH ==========\n");
+    unsigned long code = ep->ExceptionRecord->ExceptionCode;
+    printf("Exception: 0X%08lX %s\n", code, get_exception_name(code));
+    printf("Exception Addr: %p\n", ep->ExceptionRecord->ExceptionAddress);
+  }
+  safely_print_lua_stack(LastLuaCtx);
+  fflush(stdout);
+
+  // let the system auto process expection(generate a dump file acording to system settings)
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 bool step(void* arg) {
   lua_State* T = arg;
 
-  if (luax_resume(T, 0) == LUA_YIELD) {
-    return true;
-  }
+  #ifdef WIN32
+    LastLuaCtx = T;
+    int resume_result;
+    __try {
+      resume_result = luax_resume(T, 0);
+    } __except (win_crash_filter(GetExceptionInformation())) { }
+
+    if (resume_result == LUA_YIELD) {
+      return true;
+    }
+  #else
+    if (luax_resume(T, 0) == LUA_YIELD) {
+      return true;
+    }
+  #endif
+
 
   if (lua_type(T, 1) == LUA_TSTRING && !strcmp(lua_tostring(T, 1), "restart")) {
     return false;
